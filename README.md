@@ -13,6 +13,8 @@ Most "awesome" lists are link dumps. This one focuses on the *architecture and k
   - [Event-driven & institutional](#event-driven--institutional)
   - [Crypto-focused](#crypto-focused)
 - [Design lessons for building your own engine](#-design-lessons-for-building-your-own-engine)
+- [Data leakage: what can and cannot be guaranteed](#-data-leakage-what-can-and-cannot-be-guaranteed)
+- [Papers](#-papers)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -119,6 +121,47 @@ Recurring patterns worth stealing, distilled from the frameworks above:
 - **Design against look-ahead bias structurally, not by discipline.** backtrader's minimum-period warm-up (`prenext`/`nextstart`), Nautilus's deterministic nanosecond clock, and `[0]` = now indexing make future data unreachable by construction.
 - **Make data ingestion its own concern.** zipline data bundles, Nautilus's data catalog, and backtesting.py's library-agnostic `.I()` indicator wrapper decouple data and indicator sourcing from the engine.
 - **Make optimization and determinism first-class.** Built-in optimizers and parameter heatmaps (backtesting.py, vectorbt) and single-threaded deterministic event ordering (Nautilus) give reproducible, explorable results.
+
+## 🛡️ Data leakage: what can and cannot be guaranteed
+
+Can a backtest *guarantee* no look-ahead bias? Within the engine, yes — by construction. For the full research process, no — only mitigation. Leakage lives at three levels, each with a different ceiling on what's provable.
+
+### Level 1 — The engine: provable by construction
+
+Make leakage **unrepresentable** rather than checked:
+
+- **Push/streaming architecture.** The strategy never holds a reference to the full dataset — it receives events one at a time and can only accumulate what it has been given. The future doesn't exist in the strategy's address space, so causality is a property of the architecture, not of programmer discipline. This is the deepest reason event-driven engines (Nautilus's actor model) are trusted more than vectorized ones.
+- **A causal operator algebra.** Build indicators from a closed set of causal primitives — `lag`, past-only `rolling`, `ewm`, `asof_join` — and you get a real theorem: *any composition of causal operators is causal*. Leakage becomes inexpressible. The danger of vectorization isn't the arrays, it's free indexing: `(x - x.mean()) / x.std()` silently uses the full-sample mean, i.e. the future.
+- **Beware precompute-then-index.** Indexing discipline (backtesting.py's `self.I`) protects you from reading position `t+1`, but not from an indicator whose value *at* `t` was computed on the whole series (full-sample normalization, centered windows, two-sided filters). Structural safety requires indicators to be incremental, or verified causal.
+
+### Level 2 — Verification: a checkable invariant
+
+There's a crisp, testable property:
+
+> **Truncation invariance:** for all `t`, `backtest(data[:t]).decisions == backtest(data).decisions[:t]`
+
+If altering or deleting anything after `t` changes any decision made at or before `t`, you have leakage — by definition. As a CI check: run the full backtest, record the decision log, rerun on data truncated (or randomized) at random cut points, and assert the decision prefix is bit-identical. It's property-based testing, not proof, but it catches the entire class of "somebody indexed the future" bugs — including subtle ones in third-party indicators.
+
+### Level 3 — The data and the researcher: no engine can save you
+
+- **The dataset itself can embed the future.** Back-adjusted prices encode future splits/dividends into past values; survivorship-biased universes select on future knowledge of who survived; restated fundamentals overwrite what was actually known. The fix is **bitemporal data**: every record carries both *event time* (when it happened) and *knowledge time* (when it became known), and the engine delivers by knowledge time — Nautilus's `ts_event` vs `ts_init` split is exactly this. An engine can enforce knowledge-time causality, but only if the vendor recorded it.
+- **The researcher is a leakage channel.** Every look at test results followed by a tweak leaks information from the "future" into the design. No runtime check detects this; mitigations are statistical — walk-forward analysis, held-out final periods touched once, purged K-fold with embargo for overlapping ML labels, and deflated Sharpe / PBO to correct for the number of trials (see [Papers](#-papers)). The ultimate arbiter is paper trading: the only backtest where the future is guaranteed absent because it hasn't happened yet.
+
+**The practical stack, strongest first:** (1) push-based event delivery so strategies can't address the future, (2) incremental indicators or a causal operator DSL, (3) bitemporal timestamps delivered by knowledge time, (4) truncation-invariance tests in CI, (5) trial-count tracking so you can deflate your own Sharpe ratios.
+
+## 📄 Papers
+
+Foundational papers on backtest overfitting, multiple testing, and leakage — the statistical side of the problem no engine architecture can solve.
+
+| Paper | Authors | Year | Key idea |
+|---|---|---|---|
+| [The Probability of Backtest Overfitting](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2326253) | Bailey, Borwein, López de Prado, Zhu | 2015 | PBO: estimate the probability that a strategy selected in-sample underperforms out-of-sample, via combinatorially symmetric cross-validation (CSCV) |
+| [The Deflated Sharpe Ratio](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2460551) | Bailey, López de Prado | 2014 | Correct the Sharpe ratio for the number of trials, non-normal returns, and track-record length — the "haircut" for having searched |
+| [Pseudo-Mathematics and Financial Charlatanism](https://www.ams.org/notices/201405/rnoti-p458.pdf) | Bailey, Borwein, López de Prado, Zhu | 2014 | The readable manifesto: with enough trials, a spectacular backtest is *guaranteed* to exist by chance; minimum backtest length grows with trials |
+| […and the Cross-Section of Expected Returns](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2249314) | Harvey, Liu, Zhu | 2016 | After accounting for the multiple testing behind 300+ published factors, the t-stat hurdle for a new discovery should be ~3.0, not 2.0 |
+| [Backtesting](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2345489) | Harvey, Liu | 2015 | Practical haircut Sharpe ratios: how much to discount a reported backtest Sharpe given the (often unreported) search that produced it |
+| [The Statistics of Sharpe Ratios](https://www.tandfonline.com/doi/abs/10.2469/faj.v58.n4.2453) | Lo | 2002 | Sharpe ratio standard errors depend on return autocorrelation — naive annualization can overstate performance by large factors |
+| [Advances in Financial Machine Learning](https://www.wiley.com/en-us/Advances+in+Financial+Machine+Learning-p-9781119482086) | López de Prado | 2018 | Book: purged K-fold CV with embargo for overlapping labels, CPCV, meta-labeling — the standard reference for leakage-safe ML on financial data |
 
 ## Contributing
 
