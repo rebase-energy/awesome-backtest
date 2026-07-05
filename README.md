@@ -147,7 +147,17 @@ If altering or deleting anything after `t` changes any decision made at or befor
 - **The dataset itself can embed the future.** Back-adjusted prices encode future splits/dividends into past values; survivorship-biased universes select on future knowledge of who survived; restated fundamentals overwrite what was actually known. The fix is **bitemporal data**: every record carries both *event time* (when it happened) and *knowledge time* (when it became known), and the engine delivers by knowledge time — Nautilus's `ts_event` vs `ts_init` split is exactly this. An engine can enforce knowledge-time causality, but only if the vendor recorded it.
 - **The researcher is a leakage channel.** Every look at test results followed by a tweak leaks information from the "future" into the design. No runtime check detects this; mitigations are statistical — walk-forward analysis, held-out final periods touched once, purged K-fold with embargo for overlapping ML labels, and deflated Sharpe / PBO to correct for the number of trials (see [Papers](#-papers)). The ultimate arbiter is paper trading: the only backtest where the future is guaranteed absent because it hasn't happened yet.
 
-**The practical stack, strongest first:** (1) push-based event delivery so strategies can't address the future, (2) incremental indicators or a causal operator DSL, (3) bitemporal timestamps delivered by knowledge time, (4) truncation-invariance tests in CI, (5) trial-count tracking so you can deflate your own Sharpe ratios.
+### The practical stack
+
+Methods to prevent leakage, strongest guarantee first:
+
+| # | Method | Leakage it prevents | Guarantee | Seen in |
+|---|---|---|---|---|
+| 1 | **Push-based event delivery** — strategies receive events one at a time and never hold a reference to the full dataset | Strategy code reading the future | By construction — the future doesn't exist in the strategy's address space | Nautilus Trader (actors + MessageBus), zipline (`handle_data`) |
+| 2 | **Incremental indicators / causal operator DSL** — indicators built only from causal primitives (`lag`, past-only `rolling`, `asof_join`) that update per event | Indicators whose value at `t` was computed on the whole series (full-sample normalization, centered windows) | By construction — composition of causal operators is provably causal | backtrader (Lines + minimum-period warm-up) |
+| 3 | **Bitemporal timestamps** — every record carries event time *and* knowledge time; the engine delivers by knowledge time | Dataset-level leakage: restated fundamentals, back-adjusted prices, data known only later | Enforced by the engine — but only if the data vendor recorded knowledge time | Nautilus Trader (`ts_event` vs `ts_init`), point-in-time databases |
+| 4 | **Truncation-invariance tests in CI** — assert `backtest(data[:t]).decisions == backtest(data).decisions[:t]` at random cut points | Any code path that indexed the future, including third-party indicators | Detection, not proof — property-based testing over sampled inputs | Roll your own (rare in frameworks; cheap to add) |
+| 5 | **Trial-count tracking + deflated Sharpe / PBO** — log every backtest run and correct reported performance for the search that produced it | Researcher-level leakage: overfitting the test set through iteration | Statistical mitigation only — no runtime check can detect it | Deflated Sharpe ratio, CSCV/PBO (see [Papers](#-papers)) |
 
 ## 📄 Papers
 
